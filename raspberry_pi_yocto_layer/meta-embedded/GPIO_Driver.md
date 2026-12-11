@@ -22,6 +22,8 @@
 
 **Implement Device driver code**
 
+- ``gpio_led_timer.c``
+
 ```
 #include <linux/module.h>
 #include <linux/platform_device.h>
@@ -302,5 +304,14 @@ ON: ``sudo sh -c "echo 1 > /sys/class/leds/gpio-led/brightness" ``
 
 OFF: ``sudo sh -c "echo 0 > /sys/class/leds/gpio-led/brightness" ``
 
+- Its also possible to blink LED using timer as trigger
+
+``sudo sh -c "echo timer >  /sys/class/leds/gpio-led/trigger"``
+
+This will blink LED 500ms ON and 500ms OFF
+
+- To stop the blinking
+
+``sudo sh -c "echo none >  /sys/class/leds/gpio-led/trigger"``
 
 
