@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Zhao <yi.zhao@windriver.com>
+Date: Mon, 23 Nov 2026 08:02:00 -0800
+Subject: [PATCH] Do not use bundled packages
+
+Add a SYSTEM source option that uses find_package() for openssl, curl,
+zlib, bzip2, xz, libarchive, yaml-cpp, pugixml and civetweb instead of
+building them from downloaded sources.
+
+Upstream-Status: Inappropriate [embedded specific]
+
+Signed-off-by: Yi Zhao <yi.zhao@windriver.com>
+[lz: When upgrading from 0.99.1 to 0.99.2:
+adapted the patch for context changes;
+added using external dependencies for pugixml.]
+Signed-off-by: Li Zhou <li.zhou@windriver.com>
+[kr: Rewritten for 1.1.0, which selects bundled or system dependencies
+through MINIFI_*_SOURCE options.]
+AI-Generated: Uses Claude Code
+Signed-off-by: Khem Raj <khem.raj@oss.qualcomm.com>
+[kr: Rewritten for 1.1.0, which dropped the SYSTEM source option and
+moved libarchive, xz and yaml-cpp handling to cmake/Get*.cmake.]
+AI-Generated: Uses Claude Code
+Signed-off-by: Khem Raj <khem.raj@oss.qualcomm.com>
+---
+ cmake/GetBZip2.cmake      | 3 +++
+ cmake/GetCivetWeb.cmake   | 3 +++
+ cmake/GetLibArchive.cmake | 3 +++
+ cmake/GetLibCURL.cmake    | 3 +++
+ cmake/GetLibLZMA.cmake    | 3 +++
+ cmake/GetOpenSSL.cmake    | 3 +++
+ cmake/GetPugiXml.cmake    | 3 +++
+ cmake/GetYamlCpp.cmake    | 3 +++
+ cmake/GetZLIB.cmake       | 3 +++
+ 9 files changed, 27 insertions(+)
+
+diff --git a/cmake/GetBZip2.cmake b/cmake/GetBZip2.cmake
+index 7da1424d..40ce02c9 100644
+--- a/cmake/GetBZip2.cmake
++++ b/cmake/GetBZip2.cmake
+@@ -22,4 +22,7 @@ elseif(MINIFI_BZIP2_SOURCE STREQUAL "BUILD")
+     message("Using CMake to build bzip2 from source")
+     include(BundledBZip2)
+     use_bundled_bzip2(${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
++elseif(MINIFI_BZIP2_SOURCE STREQUAL "SYSTEM")
++    message("Using bzip2 provided by system")
++    find_package(BZip2 REQUIRED)
+ endif()
+diff --git a/cmake/GetCivetWeb.cmake b/cmake/GetCivetWeb.cmake
+index 6604e22c..77428b51 100644
+--- a/cmake/GetCivetWeb.cmake
++++ b/cmake/GetCivetWeb.cmake
+@@ -21,4 +21,7 @@ if(MINIFI_CIVETWEB_SOURCE STREQUAL "CONAN")
+ elseif(MINIFI_CIVETWEB_SOURCE STREQUAL "BUILD")
+     message("Using CMake to build CivetWeb from source")
+     include(CivetWeb)
++elseif(MINIFI_CIVETWEB_SOURCE STREQUAL "SYSTEM")
++    message("Using CivetWeb provided by system")
++    find_package(civetweb REQUIRED)
+ endif()
+diff --git a/cmake/GetLibArchive.cmake b/cmake/GetLibArchive.cmake
+index 0aa925fa..f8f53a20 100644
+--- a/cmake/GetLibArchive.cmake
++++ b/cmake/GetLibArchive.cmake
+@@ -22,4 +22,7 @@ elseif(MINIFI_LIBARCHIVE_SOURCE STREQUAL "BUILD")
+     message("Using CMake to build LibArchive from source")
+     include(BundledLibArchive)
+     use_bundled_libarchive(${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
++elseif(MINIFI_LIBARCHIVE_SOURCE STREQUAL "SYSTEM")
++    message("Using LibArchive provided by system")
++    find_package(LibArchive REQUIRED)
+ endif()
+diff --git a/cmake/GetLibCURL.cmake b/cmake/GetLibCURL.cmake
+index a0654a10..5f800210 100644
+--- a/cmake/GetLibCURL.cmake
++++ b/cmake/GetLibCURL.cmake
+@@ -21,4 +21,7 @@ if(MINIFI_LIBCURL_SOURCE STREQUAL "CONAN")
+ elseif(MINIFI_LIBCURL_SOURCE STREQUAL "BUILD")
+     message("Using CMake to build libcurl from source")
+     include(FetchLibcURL)
++elseif(MINIFI_LIBCURL_SOURCE STREQUAL "SYSTEM")
++    message("Using libcurl provided by system")
++    find_package(CURL REQUIRED)
+ endif()
+diff --git a/cmake/GetLibLZMA.cmake b/cmake/GetLibLZMA.cmake
+index d7f25867..22c14db0 100644
+--- a/cmake/GetLibLZMA.cmake
++++ b/cmake/GetLibLZMA.cmake
+@@ -21,4 +21,7 @@ if(MINIFI_LIBLZMA_SOURCE STREQUAL "CONAN")
+ elseif(MINIFI_LIBLZMA_SOURCE STREQUAL "BUILD")
+     message("Using CMake to build LibLZMA from source")
+     include(LibLZMA)
++elseif(MINIFI_LIBLZMA_SOURCE STREQUAL "SYSTEM")
++    message("Using LibLZMA provided by system")
++    find_package(LibLZMA REQUIRED)
+ endif()
+diff --git a/cmake/GetOpenSSL.cmake b/cmake/GetOpenSSL.cmake
+index 025ce48d..b565f6a4 100644
+--- a/cmake/GetOpenSSL.cmake
++++ b/cmake/GetOpenSSL.cmake
+@@ -79,4 +79,7 @@ elseif(MINIFI_OPENSSL_SOURCE STREQUAL "BUILD")
+     include(BundledOpenSSL)
+     use_openssl(${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+     list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake/ssl")
++elseif(MINIFI_OPENSSL_SOURCE STREQUAL "SYSTEM")
++    message("Using OpenSSL provided by system")
++    find_package(OpenSSL REQUIRED)
+ endif()
+diff --git a/cmake/GetPugiXml.cmake b/cmake/GetPugiXml.cmake
+index 1e784009..d31ef613 100644
+--- a/cmake/GetPugiXml.cmake
++++ b/cmake/GetPugiXml.cmake
+@@ -21,4 +21,7 @@ if(MINIFI_PUGIXML_SOURCE STREQUAL "CONAN")
+ elseif(MINIFI_PUGIXML_SOURCE STREQUAL "BUILD")
+     message("Using CMake to build PugiXML from source")
+     include(PugiXml)
++elseif(MINIFI_PUGIXML_SOURCE STREQUAL "SYSTEM")
++    message("Using PugiXML provided by system")
++    find_package(pugixml REQUIRED)
+ endif()
+diff --git a/cmake/GetYamlCpp.cmake b/cmake/GetYamlCpp.cmake
+index bfae7ad0..4d4f77b9 100644
+--- a/cmake/GetYamlCpp.cmake
++++ b/cmake/GetYamlCpp.cmake
+@@ -21,4 +21,7 @@ if(MINIFI_YAMLCPP_SOURCE STREQUAL "CONAN")
+ elseif(MINIFI_YAMLCPP_SOURCE STREQUAL "BUILD")
+     message("Using CMake to build yaml-cpp from source")
+     include(YamlCpp)
++elseif(MINIFI_YAMLCPP_SOURCE STREQUAL "SYSTEM")
++    message("Using yaml-cpp provided by system")
++    find_package(yaml-cpp REQUIRED)
+ endif()
+diff --git a/cmake/GetZLIB.cmake b/cmake/GetZLIB.cmake
+index f8793c9c..1e0af57e 100644
+--- a/cmake/GetZLIB.cmake
++++ b/cmake/GetZLIB.cmake
+@@ -21,4 +21,7 @@ if(MINIFI_ZLIB_SOURCE STREQUAL "CONAN")
+ elseif(MINIFI_ZLIB_SOURCE STREQUAL "BUILD")
+     message("Using CMake to build zlib from source")
+     include(ZLIB)
++elseif(MINIFI_ZLIB_SOURCE STREQUAL "SYSTEM")
++    message("Using zlib provided by system")
++    find_package(ZLIB REQUIRED)
+ endif()

@@ -1,0 +1,13 @@
+[Unit]
+Description=Hello Embedded Linux Application
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/hello_daemon
+Restart=on-failure
+RestartSec=2
+
+
+[Install]
+WantedBy=multi-user.target

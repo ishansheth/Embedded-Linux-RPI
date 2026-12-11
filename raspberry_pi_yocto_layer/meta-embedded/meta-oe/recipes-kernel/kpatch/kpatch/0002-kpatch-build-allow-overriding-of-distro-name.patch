@@ -1,0 +1,62 @@
+From 4143fa0092fe4cafee10b24a97d3ad0b41ab7a30 Mon Sep 17 00:00:00 2001
+From: Zang Ruochen <zangrc.fnst@cn.fujitsu.com>
+Date: Wed, 7 Aug 2019 03:24:39 +0900
+Subject: [PATCH] kpatch-build: allow overriding of distro name
+
+It is sometimes useful to have ability to override
+distro name, for example during cross-compilation
+build when livepatch modules will be ran on the
+target which differs from host.
+
+This patch adds a new --distro option which
+implements all needed functionality
+
+Upstream-Status: Pending
+
+Signed-off-by: Ruslan Bilovol <rbilovol@cisco.com>
+---
+ kpatch-build/kpatch-build | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/kpatch-build/kpatch-build b/kpatch-build/kpatch-build
+--- a/kpatch-build/kpatch-build
++++ b/kpatch-build/kpatch-build
+@@ -753,6 +753,7 @@ usage() {
+ 	echo "		                        specify current version of module" >&2
+ 	echo "		--oot-module-src        Specify out-of-tree module source directory" >&2
+ 	echo "		-R, --non-replace       Disable replace patch (replace is on by default)" >&2
++	echo "		--distro                Override distro name" >&2
+ 	echo "		--skip-cleanup          Skip post-build cleanup" >&2
+ 	echo "		--skip-compiler-check   Skip compiler version matching check" >&2
+ 	echo "		                        (not recommended)" >&2
+@@ -763,7 +764,7 @@ if ! command -v gawk &> /dev/null; then
+ 	die "gawk not installed"
+ fi
+ 
+-options="$(getopt -o ha:r:s:c:v:j:t:n:o:dR -l "help,archversion:,sourcerpm:,sourcedir:,config:,vmlinux:,jobs:,target:,name:,output:,oot-module:,oot-module-src:,debug,skip-gcc-check,skip-compiler-check,skip-cleanup,non-replace,version" -- "$@")" || die "getopt failed"
++options="$(getopt -o ha:r:s:c:v:j:t:n:o:dR -l "help,archversion:,sourcerpm:,sourcedir:,config:,vmlinux:,jobs:,target:,name:,output:,oot-module:,oot-module-src:,debug,distro:,skip-gcc-check,skip-compiler-check,skip-cleanup,non-replace,version" -- "$@")" || die "getopt failed"
+ 
+ eval set -- "$options"
+ 
+@@ -834,6 +835,10 @@ while [[ $# -gt 0 ]]; do
+ 	-R|--non-replace)
+ 		KLP_REPLACE=0
+ 		;;
++	--distro)
++		DISTRO="$2"
++		shift
++		;;
+ 	--skip-cleanup)
+ 		echo "Skipping cleanup"
+ 		SKIPCLEANUP=1
+@@ -869,7 +874,7 @@ trace_on
+ # shellcheck disable=SC1090
+ if [[ -z "$USERSRCDIR" ]] && [[ -f "$RELEASE_FILE" ]]; then
+ 	source "$RELEASE_FILE"
+-	DISTRO="$ID"
++	DISTRO="${DISTRO:-${ID}}"
+ fi
+ 
+ 
+-- 
+2.7.4

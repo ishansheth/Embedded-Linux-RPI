@@ -1,0 +1,35 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "brcm,bcm2837";
+
+    fragment@0 {
+        target = <&gpio>;
+
+        __overlay__ {
+            gpio_button_pins: gpio_button_pins {
+                brcm,pins = <27>;
+                brcm,function = <0>;  /* GPIO input */
+                brcm,pull = <2>;      /* Pull-up */
+            };
+        };
+    };
+
+    fragment@1 {
+        target-path = "/";
+
+        __overlay__ {
+            gpio_button {
+                compatible = "example,gpio-button";
+
+                button-gpios = <&gpio 27 0>;
+
+                pinctrl-names = "default";
+                pinctrl-0 = <&gpio_button_pins>;
+
+                status = "okay";
+            };
+        };
+    };
+};
