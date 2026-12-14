@@ -1,0 +1,28 @@
+/dts-v1/;
+/plugin/;
+
+/{
+
+	compatible = "brcm,bcm2837";
+
+	fragment@0 {
+
+		target = <&i2c1>;
+
+		__overlay__ {
+
+			status = "okay";
+
+			#address-cells = <1>;
+
+			#size-cells = <0>;
+
+			adxl345@53 {
+
+				compatible = "adi,adxl345";
+				reg = <0x53>;
+				status = "okay";
+			};
+		};
+	};
+};
