@@ -366,6 +366,3 @@ return 1;
 | `led-gpios = <&gpio 17 0>` | `devm_gpiod_get(dev, "led", ...)` | Driver gets a handle to GPIO17 with correct polarity |
 | node exists under `/` | `platform_device` created automatically | Provides `pdev` to `probe` |
 
-You could extend the contract without changing the driver's structure. For example, add `label = "status";` to the node and read it in probe with `device_property_read_string(&pdev->dev, "label", &name)` to name the device `/dev/status`. The DT supplies configuration, the driver supplies behavior.
-
-If you want, I can next show how to add an `ioctl` or a `timer`-based blink to this driver, or explain how `gpiod_*` ends up writing the actual BCM2835/RP1 registers underneath.
