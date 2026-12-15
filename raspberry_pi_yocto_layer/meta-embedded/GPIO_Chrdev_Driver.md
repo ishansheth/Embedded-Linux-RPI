@@ -366,3 +366,32 @@ return 1;
 | `led-gpios = <&gpio 17 0>` | `devm_gpiod_get(dev, "led", ...)` | Driver gets a handle to GPIO17 with correct polarity |
 | node exists under `/` | `platform_device` created automatically | Provides `pdev` to `probe` |
 
+
+
+## Sample User application to use this module to BLINK LED
+
+```
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+
+int main(void)
+{
+	int fd = open("/dev/myled", O_WRONLY);
+	if (fd < 0) {
+		perror("open");
+		return 1;
+	}
+
+	for (int i = 0; i < 10; i++) {
+		write(fd, "1", 1);
+		sleep(1);
+		write(fd, "0", 1);
+		sleep(1);
+	}
+
+	close(fd);
+	return 0;
+}
+
+```
