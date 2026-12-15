@@ -289,3 +289,88 @@ Built the image and boot. After boot, check dmesg.
 
 *Note: A button can produce multiple interrupts due to rapind transition. So many logs will be visible in dmesg. For this, deouncing is necessary.*
 
+**Debouncing for the button**
+
+The idea:
+1. GPIO interrupt occurs.
+2. Instead of reading the GPIO immediately, schedule delayed work.
+3. Wait for 50 ms.
+4. Read the GPIO after the contacts have settled.
+5. Report the stable state.
+
+- Add the header: `#include <linux/workqueue.h>`
+- Extend the driver structure:
+  ```
+      struct gpio_button_data
+    {
+        struct gpio_desc *button;
+        struct device *dev;
+        int irq;
+    
+        struct delayed_work debounce_work;
+    };
+  ```
+
+- Add the delayed work function:
+
+  This function `gpio_button_debounce_work` will scheduled by the interrupt handler when its triggered.
+  
+  ```
+    #define DEBOUNCE_MS 50
+    
+    static void gpio_button_debounce_work(struct work_struct *work)
+    {
+        struct gpio_button_data *data =
+            container_of(to_delayed_work(work),
+                         struct gpio_button_data,
+                         debounce_work);
+    
+        int value;
+    
+        value = gpiod_get_value_cansleep(data->button);
+    
+        if (value < 0) {
+            dev_err(data->dev, "Failed to read GPIO\n");
+            return;
+        }
+    
+        dev_info(data->dev, "Stable button state: %d\n", value);
+    }
+  ```
+
+- Modify the interrupt handler:
+
+    In the interrupt handler, we just scheduled the delayed work funciton to be executed.
+  
+    ```
+    static irqreturn_t gpio_button_irq_handler(int irq, void *dev_id)
+    {
+        struct gpio_button_data *data = dev_id;
+    
+        mod_delayed_work(system_wq,
+                         &data->debounce_work,
+                         msecs_to_jiffies(DEBOUNCE_MS));
+    
+        return IRQ_HANDLED;
+    }
+    ```
+ 
+    The important function is `mod_delayed_work()`. Unlike simply queueing work, it moves an already-pending work item to the new deadline. Therefore, if another bounce occurs, the 50 ms timer starts again.
+    This is called a trailing-edge debounce strategy.
+
+- Initialize the work item in `probe()`
+
+    Before registering the IRQ, initialize the delayed work:
+    ``
+    INIT_DELAYED_WORK(&data->debounce_work,
+                  gpio_button_debounce_work);
+    ``
+
+- A few important details:
+    - INIT_DELAYED_WORK() initializes the delayed work.
+    - container_of() retrieves our driver structure from the work item.
+    - gpiod_get_value_cansleep() is safe here because workqueue callbacks run in process context.
+    - 50 ms is a starting debounce interval, not a universal value.
+
+
+- With these changes in IRQ handler and probe() function, the number of interrupts in dmesg should be correct
