@@ -250,50 +250,6 @@ Perfect. Now we'll connect the physical ADXL345 sensor to our custom kernel driv
 
 Since you're using the Raspberry Pi 3 Model B and Yocto with `meta-raspberrypi`, I suggest creating a separate Device Tree overlay for the ADXL345. This keeps the sensor configuration independent of your existing GPIO overlay.
 
-## **1. Create the Device Tree overlay**
-
-In your `meta-embedded` layer, create:
-
-```
-meta-embedded/
-└── recipes-kernel/
-    └── adxl345-driver/
-        ├── adxl345-driver_1.0.bb
-        └── files/
-            ├── adxl345.c
-            ├── Makefile
-            └── adxl345-overlay.dts
-```
-
-Create `adxl345-overlay.dts`:
-
-```
-
-/dts-v1/;
-/plugin/;
-
-/ {
-    compatible = "brcm,bcm2837";
-
-    fragment@0 {
-        target = <&i2c1>;
-
-        __overlay__ {
-            status = "okay";
-
-            #address-cells = <1>;
-            #size-cells = <0>;
-
-            adxl345@53 {
-                compatible = "adi,adxl345";
-                reg = <0x53>;
-                status = "okay";
-            };
-        };
-    };
-};
-
-```
 
 **Understanding the important properties**
 
@@ -330,7 +286,252 @@ to build the driver module and device-tree-overlay
   Device Tree → I2C subsystem → I2C client → Custom kernel driver → Sensor register read → Sysfs 
 
 
+## Display Accelerometer values via sysfs**
 
+Let's extend our working ADXL345 driver to read all three acceleration axes: X, Y and Z.
+
+We'll read the six data registers in **one I2C block-read transaction**, combine the bytes into three signed 16-bit values, and expose them through a sysfs attribute.
+
+We'll keep the existing `device_id` attribute working.
+
+**1. Understand the ADXL345 registers**
+
+The six output registers are consecutive:
+
+| Register | Address | Data       |
+| -------- | ------- | ---------- |
+| DATAX0   | `0x32`  | X-axis LSB |
+| DATAX1   | `0x33`  | X-axis MSB |
+| DATAY0   | `0x34`  | Y-axis LSB |
+| DATAY1   | `0x35`  | Y-axis MSB |
+| DATAZ0   | `0x36`  | Z-axis LSB |
+| DATAZ1   | `0x37`  | Z-axis MSB |
+
+The ADXL345 stores each axis as a signed 16-bit, two's-complement value, with the least significant byte first (little-endian).
+
+For example, the X-axis value is reconstructed as:
+
+\\[ X = (DATAX1 \ll 8) \\;|\\; DATAX0 \\]
+
+We must then interpret the result as `s16`.
+
+**2. Configure measurement mode**
+
+The important register is `POWER_CTL` (`0x2D`).
+
+Setting bit 3 (`Measure`) enables measurement mode:
+
+```
+#define ADXL345_REG_POWER_CTL  0x2D
+#define ADXL345_MEASURE        BIT(3)
+```
+
+We'll write this value during the driver's `probe()` function.
+
+**3. Add a function to read all six registers**
+
+Add these definitions near the top of `adxl345.c`:
+
+```
+#define ADXL345_REG_DATAX0       0x32
+#define ADXL345_DATA_LENGTH      6
+
+#define ADXL345_REG_POWER_CTL    0x2D
+#define ADXL345_MEASURE          BIT(3)
+```
+
+Add this function:
+
+```
+static int adxl345_read_acceleration(struct i2c_client *client,
+                                    s16 *x, s16 *y, s16 *z)
+{
+    u8 data[ADXL345_DATA_LENGTH];
+    int ret;
+
+    ret = i2c_smbus_read_i2c_block_data(
+        client,
+        ADXL345_REG_DATAX0,
+        ADXL345_DATA_LENGTH,
+        data
+    );
+
+    if (ret < 0)
+        return ret;
+
+    if (ret != ADXL345_DATA_LENGTH)
+        return -EIO;
+
+    *x = (s16)((data[1] << 8) | data[0]);
+    *y = (s16)((data[3] << 8) | data[2]);
+    *z = (s16)((data[5] << 8) | data[4]);
+
+    return 0;
+}
+```
+
+**How the block read works**
+
+This call:
+
+```
+i2c_smbus_read_i2c_block_data(client, 0x32, 6, data);
+```
+
+asks the sensor to return six consecutive bytes, starting at register `0x32`.
+
+The resulting buffer contains:
+
+```
+data[0] = DATAX0
+data[1] = DATAX1
+data[2] = DATAY0
+data[3] = DATAY1
+data[4] = DATAZ0
+data[5] = DATAZ1
+```
+
+We combine each pair into a signed 16-bit value.
+
+**4. Add a sysfs attribute for acceleration**
+
+Add this function:
+
+```
+static ssize_t acceleration_show(struct device *dev,
+                                 struct device_attribute *attr,
+                                 char *buf)
+{
+    struct adxl345_data *data = dev_get_drvdata(dev);
+    s16 x, y, z;
+    int ret;
+
+    ret = adxl345_read_acceleration(data->client, &x, &y, &z);
+    if (ret < 0)
+        return ret;
+
+    return sysfs_emit(buf, "X: %d Y: %d Z: %d\n", x, y, z);
+}
+
+static DEVICE_ATTR_RO(acceleration);
+```
+
+Then add the new attribute to your existing attribute array:
+
+```
+static struct attribute *adxl345_attributes[] = {
+    &dev_attr_device_id.attr,
+    &dev_attr_acceleration.attr,
+    NULL,
+};
+```
+
+You will now have two sysfs attributes:
+
+```
+/sys/bus/i2c/devices/1-0053/device_id
+/sys/bus/i2c/devices/1-0053/acceleration
+```
+
+**5. Enable measurement mode in `probe()`**
+
+Inside `adxl345_probe()`, after successfully verifying the device ID, add:
+
+```
+if (!i2c_check_functionality(client->adapter,
+                             I2C_FUNC_SMBUS_READ_I2C_BLOCK |
+                             I2C_FUNC_SMBUS_WRITE_BYTE_DATA)) {
+    dev_err(&client->dev, "Required I2C operations not supported\n");
+    return -EOPNOTSUPP;
+}
+
+ret = i2c_smbus_write_byte_data(client,
+                                ADXL345_REG_POWER_CTL,
+                                ADXL345_MEASURE);
+if (ret < 0) {
+    dev_err(&client->dev, "Failed to enable measurement mode\n");
+    return ret;
+}
+```
+
+This enables continuous measurement by setting bit 3 of `POWER_CTL`.
+
+Put this before creating the sysfs attribute group.
+
+Build your module and image, then boot.
+
+Then read the acceleration:
+
+```
+cat /sys/bus/i2c/devices/1-0053/acceleration
+```
+
+You should get output similar to:
+
+```
+X: 12 Y: -8 Z: 254
+```
+
+The actual numbers will depend on the sensor's orientation and movement.
+
+**Important:** These are raw sensor counts, not yet acceleration values in `g` or `m/s²`. The ADXL345 defaults to ±2g range and 10-bit resolution. We'll handle scaling and configuration later.
+
+**7. Sample application to read acceleration values**
+
+```
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#define ADXL345_SYSFS_PATH \
+    "/sys/bus/i2c/devices/1-0053/acceleration"
+
+int main(void)
+{
+    FILE *fp;
+    char buffer[128];
+    int x, y, z;
+
+    printf("ADXL345 userspace application started\n");
+
+    while (1)
+    {
+        fp = fopen(ADXL345_SYSFS_PATH, "r");
+
+        if (fp == NULL)
+        {
+            perror("Failed to open ADXL345 sysfs attribute");
+            return EXIT_FAILURE;
+        }
+
+        if (fgets(buffer, sizeof(buffer), fp) == NULL)
+        {
+            perror("Failed to read acceleration");
+            fclose(fp);
+            return EXIT_FAILURE;
+        }
+
+        fclose(fp);
+
+        if (sscanf(buffer, "X: %d Y: %d Z: %d",
+                   &x, &y, &z) != 3)
+        {
+            fprintf(stderr, "Invalid sensor data: %s\n", buffer);
+            return EXIT_FAILURE;
+        }
+
+        printf("Acceleration - X: %d, Y: %d, Z: %d\n",
+               x, y, z);
+
+        usleep(500000);  // 500 ms
+    }
+
+    return EXIT_SUCCESS;
+}
+
+
+```
 
 
 
