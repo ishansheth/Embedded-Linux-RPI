@@ -143,5 +143,93 @@ module_i2c_driver(adxl345_iio_driver);
 MODULE_LICENSE("GPL");
 
 ```
+**Verify**
+
+- Check `ls -l /sys/bus/iio/devices/` there should be a one device registered "iio:device0"
+- Check `ls -l /sys/bus/iio/devices/iio:device0/`, output should be:
+  	```
+	dev
+	name
+	in_accel_x_raw
+	in_accel_y_raw
+	in_accel_z_raw
+
+    ```
+- Understand the naming convention: in_accel_x_raw
+
+  	-in:	Input measurement
+  
+  	-accel:	Accelerometer
+  
+	-x:	X-axis
+  
+	-raw: Raw sensor value
+  
+- `read_raw()` callback currently returns zero, so reading these files `in_accel_x_raw,in_accel_y_raw,in_accel_z_raw` should return 0.
 
 
+**Implement read_raw() with correct values**
+
+- Implement the function to read data from sensor
+  
+```
+static int adxl345_read_acceleration(struct adxl345_data *data,
+                                     int axis,
+                                     int *val)
+{
+    u8 buf[ADXL345_DATA_LENGTH];
+    s16 accel[3];
+    int ret;
+
+    ret = i2c_smbus_read_i2c_block_data(
+                data->client,
+                ADXL345_REG_DATAX0,
+                ADXL345_DATA_LENGTH,
+                buf);
+
+    if (ret < 0)
+        return ret;
+
+    if (ret != ADXL345_DATA_LENGTH)
+        return -EIO;
+
+    accel[0] = (s16)((buf[1] << 8) | buf[0]);
+    accel[1] = (s16)((buf[3] << 8) | buf[2]);
+    accel[2] = (s16)((buf[5] << 8) | buf[4]);
+
+    *val = accel[axis];
+
+    return 0;
+}
+```
+
+- Implement read_raw() callback with filling the correct values
+
+```
+
+static int adxl345_read_raw(struct iio_dev *indio_dev,
+                            struct iio_chan_spec const *chan,
+                            int *val,
+                            int *val2,
+                            long mask)
+{
+    struct adxl345_data *data = iio_priv(indio_dev);
+    int ret;
+
+    switch (mask) {
+    case IIO_CHAN_INFO_RAW:
+
+        ret = adxl345_read_acceleration(data,
+                                        chan->scan_index,
+                                        val);
+
+        if (ret < 0)
+            return ret;
+
+        return IIO_VAL_INT;
+
+    default:
+        return -EINVAL;
+    }
+}
+```
