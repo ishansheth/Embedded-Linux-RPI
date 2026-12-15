@@ -291,6 +291,8 @@ For this open conf/local.conf and add at the end
 
 ``` RPI_EXTRA_CONFIG += "\n dtoverlay=gpio-led-overlay ```
 
+Generally, during the boot time, out-of-tree modules are not loaded automatically. So you have to execute `modprobe`. But here in the driver source code, there is `MODULE_DEVICE_TABLE(of, gpio_led_of_match)`. 
+When the kernel creates the platform device from the overlay's node, it emits a uevent with that modalias, and udev runs modprobe for it. So `probe` function gets executed and kernel loads `gpio-led` during boot time.
 
 **Build yocto image**
 
