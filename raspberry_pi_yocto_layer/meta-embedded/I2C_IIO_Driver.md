@@ -233,3 +233,61 @@ static int adxl345_read_raw(struct iio_dev *indio_dev,
     }
 }
 ```
+
+**Sample user application to read ADXL345 values**
+
+```
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#define IIO_PATH "/sys/bus/iio/devices/iio:device0"
+
+static int read_sensor_value(const char *attribute)
+{
+    char path[256];
+    FILE *fp;
+    int value;
+
+    snprintf(path, sizeof(path), "%s/%s", IIO_PATH, attribute);
+
+    fp = fopen(path, "r");
+    if (fp == NULL) {
+        perror("Failed to open IIO attribute");
+        return -1;
+    }
+
+    if (fscanf(fp, "%d", &value) != 1) {
+        fprintf(stderr, "Failed to read sensor value\n");
+        fclose(fp);
+        return -1;
+    }
+
+    fclose(fp);
+    return value;
+}
+
+int main(void)
+{
+    int x, y, z;
+
+    while (1) {
+        x = read_sensor_value("in_accel_x_raw");
+        y = read_sensor_value("in_accel_y_raw");
+        z = read_sensor_value("in_accel_z_raw");
+
+        if (x < 0 || y < 0 || z < 0) {
+            /* Note: negative sensor readings are valid.
+               A production application should use a separate
+               status return to distinguish errors. */
+            break;
+        }
+
+        printf("X: %d, Y: %d, Z: %d\n", x, y, z);
+        usleep(500000);
+    }
+
+    return EXIT_SUCCESS;
+}
+
+```
