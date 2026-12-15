@@ -1,3 +1,6 @@
+## Communicate with ADXL345 over I2C
+
+
 **Enable I2C in yocto**
 
 - Add this line in local.conf and built and boot the yocto image
@@ -22,6 +25,7 @@ There are three important concepts:
 | `struct i2c_adapter` | Represents an I2C bus/controller   |
 | `struct i2c_client`  | Represents one device on that bus  |
 | `struct i2c_driver`  | Implements the driver for a device |
+
 
 For your ADXL345, the i2c address is 0x53:
 
