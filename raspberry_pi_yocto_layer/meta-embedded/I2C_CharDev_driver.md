@@ -413,3 +413,259 @@ First, create a header file named adxl345_ioctl.h in your driver source director
   - _IOW: Userspace writes data to the kernel.
   - _IOWR: Data moves in both directions.
   - _IO: No data argument.
+
+
+
+**Implement IOCTL Handler for Device ID**
+
+we first implement the case to return device id to the user.
+  
+```
+static long adxl345_ioctl(struct file *file,
+                          unsigned int cmd,
+                          unsigned long arg)
+{
+    struct adxl345_data *data = file->private_data;
+    __u8 device_id;
+
+    switch (cmd)
+    {
+        case ADXL345_IOC_GET_DEVICE_ID:
+
+            if (mutex_lock_interruptible(&data->lock))
+                return -ERESTARTSYS;
+
+            device_id = data->device_id;
+
+            mutex_unlock(&data->lock);
+
+            if (copy_to_user((__u8 __user *)arg,
+                             &device_id,
+                             sizeof(device_id)))
+                return -EFAULT;
+
+            break;
+
+        default:
+            return -ENOTTY;
+    }
+
+    return 0;
+}
+
+```
+
+- A few important details:
+  - file->private_data gives us the driver instance associated with the opened file.
+  - copy_to_user() transfers data from kernel space to userspace.
+  - -ENOTTY indicates that the requested IOCTL command is unsupported.
+  - We protect access to driver data with the mutex.
+
+- Register callback:
+  
+  ```
+    static const struct file_operations adxl345_fops = {
+        .owner          = THIS_MODULE,
+        .open           = adxl345_open,
+        .read           = adxl345_read,
+        .unlocked_ioctl = adxl345_ioctl,
+    };
+  
+  ```
+
+- Sample User application
+
+```
+  #include <stdio.h>
+  #include <stdint.h>
+  #include <stdlib.h>
+  #include <fcntl.h>
+  #include <unistd.h>
+  #include <sys/ioctl.h>
+  
+  #include "adxl345_ioctl.h"
+  
+  int main(void)
+  {
+      int fd;
+      uint8_t device_id;
+  
+      fd = open("/dev/adxl345", O_RDONLY);
+      if (fd < 0) {
+          perror("open");
+          return EXIT_FAILURE;
+      }
+  
+      if (ioctl(fd, ADXL345_IOC_GET_DEVICE_ID, &device_id) < 0) {
+          perror("ioctl");
+          close(fd);
+          return EXIT_FAILURE;
+      }
+  
+      printf("ADXL345 Device ID: 0x%02X\n", device_id);
+  
+      close(fd);
+      return EXIT_SUCCESS;
+  }
+```
+
+**Implment handler for Get/Set Range**
+
+- Understand the ADXL345 range register
+
+  The ADXL345 has a DATA_FORMAT register at address 0x31.
+
+  Its bits 1:0 determine the measurement range:
+  
+  Bits 1:0	Range
+  00	±2g
+  01	±4g
+  10	±8g
+  11	±16g
+
+  We'll use these definitions in our driver:
+
+  ```
+    #define ADXL345_REG_DATA_FORMAT  0x31
+  
+    #define ADXL345_RANGE_2G         0x00
+    #define ADXL345_RANGE_4G         0x01
+    #define ADXL345_RANGE_8G         0x02
+    #define ADXL345_RANGE_16G        0x03
+    
+    #define ADXL345_RANGE_MASK       0x03
+  
+  ```
+
+- In `struct adxl345_data`, add:
+  `u8 range;`
+
+  This will hold the currently configured range.
+
+- For now, initialize it to ±2g in probe():
+
+  In the `adxl345.c`, `probe()` function, after enabling measurement mode, configure the sensor to ±2g:
+
+  ```
+    ret = i2c_smbus_write_byte_data(client,
+                                    ADXL345_REG_DATA_FORMAT,
+                                    ADXL345_RANGE_2G);
+    if (ret < 0) {
+        dev_err(&client->dev, "Failed to configure measurement range\n");
+        return ret;
+    }
+    
+    data->range = ADXL345_RANGE_2G;
+
+  ```
+
+- Implement the SET_RANGE helper
+
+  In `adxl345.c` add a handler to set the range
+
+  ```
+    static int adxl345_set_range(struct adxl345_data *data, u8 range)
+    {
+        int ret;
+        int reg_val;
+    
+        if (range > ADXL345_RANGE_16G)
+            return -EINVAL;
+    
+        reg_val = i2c_smbus_read_byte_data(data->client,
+                                           ADXL345_REG_DATA_FORMAT);
+        if (reg_val < 0)
+            return reg_val;
+    
+        reg_val &= ~ADXL345_RANGE_MASK;
+        reg_val |= range;
+    
+        ret = i2c_smbus_write_byte_data(data->client,
+                                        ADXL345_REG_DATA_FORMAT,
+                                        reg_val);
+        if (ret < 0)
+            return ret;
+    
+        data->range = range;
+    
+        return 0;
+    }
+
+  ```
+
+- Update the IOCTL handler
+
+  ```
+    static long adxl345_ioctl(struct file *file,
+                            unsigned int cmd,
+                            unsigned long arg)
+    {
+        struct adxl345_data *data = file->private_data;
+        __u8 range;
+    
+        switch (cmd)
+        {
+            case ADXL345_IOC_GET_DEVICE_ID:
+            {
+                __u8 device_id;
+    
+                if (mutex_lock_interruptible(&data->lock))
+                    return -ERESTARTSYS;
+    
+                device_id = data->device_id;
+    
+                mutex_unlock(&data->lock);
+    
+                if (copy_to_user((__u8 __user *)arg,
+                                 &device_id,
+                                 sizeof(device_id)))
+                    return -EFAULT;
+    
+                break;
+            }
+    
+            case ADXL345_IOC_SET_RANGE:
+            {
+                if (copy_from_user(&range,
+                                   (__u8 __user *)arg,
+                                   sizeof(range)))
+                    return -EFAULT;
+    
+                if (mutex_lock_interruptible(&data->lock))
+                    return -ERESTARTSYS;
+    
+                int ret = adxl345_set_range(data, range);
+    
+                mutex_unlock(&data->lock);
+    
+                if (ret < 0)
+                    return ret;
+    
+                break;
+            }
+    
+            case ADXL345_IOC_GET_RANGE:
+            {
+                if (mutex_lock_interruptible(&data->lock))
+                    return -ERESTARTSYS;
+    
+                range = data->range;
+    
+                mutex_unlock(&data->lock);
+    
+                if (copy_to_user((__u8 __user *)arg,
+                                 &range,
+                                 sizeof(range)))
+                    return -EFAULT;
+    
+                break;
+            }
+    
+            default:
+                return -ENOTTY;
+        }
+    
+        return 0;
+    }
+
+  ```
