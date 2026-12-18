@@ -208,7 +208,7 @@ if (IS_ERR(data->char_device))
   
   This represents the binary data exchanged between the kernel and userspace.
 
-  When your userspace application executes: `read(fd, &accel_data, sizeof(accel_data));`
+  When your userspace application executes: `read(fd, &accel_data, sizeof(accel_data));` to retrieve acceleration data, `adxl345_read` will be called which is defined below.
 
 - Add `read() callback`
 
@@ -324,6 +324,103 @@ static void adxl345_remove(struct i2c_client *client)
     dev_info(&client->dev, "ADXL345 removed\n");
 }
 
+```
+
+## Sample user application
+
+Create `adxl345_app.c`:
+
+```
+
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+struct adxl345_accel {
+    int16_t x;
+    int16_t y;
+    int16_t z;
+};
+
+int main(void)
+{
+    int fd;
+    struct adxl345_accel accel;
+
+    fd = open("/dev/adxl345", O_RDONLY);
+
+    if (fd < 0) {
+        perror("Failed to open ADXL345");
+        return EXIT_FAILURE;
+    }
+
+    while (1)
+    {
+        ssize_t bytes = read(fd, &accel, sizeof(accel));
+
+        if (bytes < 0) {
+            perror("Failed to read sensor data");
+            break;
+        }
+
+        if (bytes == 0) {
+            printf("End of device data\n");
+            break;
+        }
+
+        if (bytes != sizeof(accel)) {
+            fprintf(stderr, "Incomplete sensor sample\n");
+            break;
+        }
+
+        printf("X: %d, Y: %d, Z: %d\n",
+               accel.x, accel.y, accel.z);
+
+        usleep(500000);
+    }
+
+    close(fd);
+    return EXIT_SUCCESS;
+}
+
+```
+
+
+- Important: the `read()` implementation should use `*offset` to prevent repeated reads from returning the same sample indefinitely. We'll verify and refine that behavior before treating the interface as complete.
+
+```
+static ssize_t adxl345_read(struct file *file,
+                            char __user *user_buf,
+                            size_t count,
+                            loff_t *offset)
+{
+    struct adxl345_data *data;
+    struct adxl345_accel accel;
+    int ret;
+
+    if (count < sizeof(accel))
+        return -EINVAL;
+
+    data = container_of(file->private_data,
+                        struct adxl345_data, char_dev);
+
+    ret = adxl345_read_acceleration(data->client,
+                                    &accel.x,
+                                    &accel.y,
+                                    &accel.z);
+    if (ret < 0)
+        return ret;
+
+    if (copy_to_user(user_buf, &accel, sizeof(accel)))
+        return -EFAULT;
+
+    // Update the offset so the next read receives fresh sample
+    *offset += sizeof(accel);
+
+    return sizeof(accel);
+}
 ```
 
 ## Concurrency and multiple application access.
