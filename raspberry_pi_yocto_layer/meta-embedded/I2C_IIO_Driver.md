@@ -910,3 +910,70 @@ int main(void)
 }
 
 ```
+
+**Important**
+
+The IIO scan elements layout contains 16 bytes:
+
+- X: 16 bits (2 bytes)
+- Y: 16 bits (2 bytes)
+- Z: 16 bits (2 bytes)
+- Alignment padding: 2 bytes 
+- Timestamp: 64 bits (8 bytes)
+
+The important lesson is that the buffer layout must match the enabled IIO scan elements, including alignment and timestamp storage.
+
+So the scan buffer needs 16 bytes for this layout, not just the 6 bytes used for the three acceleration X,Y,Z values.
+
+Therefore we have `u8 scan[16] __aligned(8) = {0};` in the `adxl345_trigger_handler`function.
+
+
+**What if you keep the same struct layout but disable `in_accel_x_en` ?**
+
+If you disable in_accel_x_en, the X-axis data is not included in the scan buffer at all.
+
+The kernel packs only the enabled scan elements. It does not reserve 2 bytes for disabled channels.
+
+For configuration:
+
+```
+in_accel_x_en = 1
+in_accel_y_en = 1
+in_accel_z_en = 1
+in_timestamp_en = 1
+```
+
+The buffer layout is:
+
+|Offset	| Data       |
+|-------|------------|
+|0–1	|	X        |
+|2–3	|	Y        |
+|4–5	|	Z        |
+|6–7	|	Padding  |
+|8–15	|   Timestamp|
+
+If you disable x channel:
+
+```
+in_accel_x_en = 0
+in_accel_y_en = 1
+in_accel_z_en = 1
+in_timestamp_en = 1
+```
+
+layout becomes
+
+|Offset	|  Data       |
+|-------|-------------|
+|0–1	|	Y         |
+|2–3	|	Z         |
+|4–7	|	Padding   |
+|8–15	|   Timestamp |
+
+
+If you disable X but continue using this structure, your application will incorrectly interpret:
+- Y as X
+- Z as Y
+- Padding or timestamp data as Z
+The application might still print numbers, but they will be incorrect.
