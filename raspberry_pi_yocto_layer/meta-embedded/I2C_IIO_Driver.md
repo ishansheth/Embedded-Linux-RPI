@@ -1,4 +1,4 @@
-**1. What is the IIO subsystem?**
+**What is the IIO subsystem?**
 
 IIO is the standard Linux kernel subsystem for devices that measure physical quantities, such as:
 - Accelerometers
@@ -287,6 +287,625 @@ int main(void)
         usleep(500000);
     }
 
+    return EXIT_SUCCESS;
+}
+
+```
+
+**IIO Buffered Data acquisition**
+
+Until now, our application reads X, Y and Z individually through sysfs. This is called direct-mode access. For continuous sensor measurements, IIO provides a much more efficient mechanism: **buffered capture**.
+
+For example, instead of making three separate sysfs reads for every measurement, the application can read a stream of samples containing X, Y and Z.
+
+**Important distinction: direct mode vs buffered mode**
+
+| Direct mode               | Buffered mode                  |
+| ------------------------- | ------------------------------ |
+| Individual measurements   | Continuous sample collection   |
+| Sysfs attributes          | IIO character device           |
+| `read_raw()`              | Buffer infrastructure          |
+| Good for occasional reads | Good for high-rate acquisition |
+
+One important detail: our current driver only implements direct-mode reads. Registering an IIO device does not automatically provide buffered capture.
+
+For buffered capture, we need to configure IIO channels for scanning and connect them to a buffer.
+
+ADXL345 hardware data-ready interrupt. The A_INT1 pin on your GY-80 board is the ADXL345's interrupt output 1. We can connect it to a Raspberry Pi GPIO and use it to trigger IIO buffered acquisition.
+
+**Driver Architecture**
+
+> ADXL345 accelerometer. Measures X, Y and Z acceleration. DATA_READY interrupt via A_INT1
+
+										🔽
+
+> Raspberry Pi GPIO IRQ. Interrupt handler detects data ready. IIO trigger poll
+
+										🔽
+
+> IIO triggered-buffer handler. Reads X, Y, Z over I2C
+
+										🔽
+
+> IIO buffer → /dev/iio:device0
+
+										🔽
+
+> Userspace reads timestamped samples
+
+This is an important distinction: the hardware interrupt does not directly read the sensor. It notifies the driver that new data is ready. The IIO threaded handler then performs the I2C transaction in process context.
+
+**Hardware connection**
+
+I suggest using **GPIO22 (physical pin 15)** on the Raspberry Pi.
+
+Connect:
+
+| GY-80  | Raspberry Pi 3           |
+| ------ | ------------------------ |
+| A_INT1 | GPIO22 (physical pin 15) |
+| GND    | GND (physical pin 14)    |
+
+Keep the sensor and Raspberry Pi grounds common. Make sure A_INT1 outputs 3.3 V, not 5 V, before connecting it to the GPIO.
+
+**Configure the ADXL345 data-ready interrupt**
+
+The ADXL345 has three relevant registers:
+
+| Register   | Address | Purpose                          |
+| ---------- | ------- | -------------------------------- |
+| INT_ENABLE | `0x2E`  | Enable selected interrupts       |
+| INT_MAP    | `0x2F`  | Route interrupts to INT1 or INT2 |
+| INT_SOURCE | `0x30`  | Identify the interrupt source    |
+
+The data-ready interrupt is bit 7 (`0x80`).
+
+Our intended configuration is:
+
+- Enable DATA_READY in `INT_ENABLE`.
+- Route DATA_READY to INT1 using `INT_MAP`.
+- Keep the default active-high interrupt polarity.
+- Connect INT1 to GPIO22.
+
+When new acceleration data is available, the ADXL345 will assert A_INT1.
+
+**Linux driver architecture**
+
+We'll implement a proper IIO hardware trigger.
+
+There will be three important operations:
+
+1. Configure the ADXL345 interrupt.
+2. Handle the Raspberry Pi GPIO interrupt and call `iio_trigger_poll()`.
+3. Let the IIO threaded handler read the acceleration data and push it into the buffer.
+
+We can also disable the sensor interrupt when the IIO buffer is disabled.
+
+We’ll add GPIO22 as the interrupt line in the overlay, then update the driver to request the GPIO IRQ and connect it to the IIO trigger mechanism.
+
+**Update the Device Tree overlay**
+
+```
+
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "brcm,bcm2837";
+
+    fragment@0 {
+        target = <&i2c1>;
+
+        __overlay__ {
+            status = "okay";
+
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            adxl345@53 {
+                compatible = "adi,adxl345";
+                reg = <0x53>;
+                status = "okay";
+
+                interrupt-parent = <&gpio>;
+                interrupts = <22 2>;
+            };
+        };
+    };
+};
+
+```
+
+The interrupt flags are:
+- 22: GPIO number.
+- 2: Falling-edge trigger (IRQ_TYPE_EDGE_FALLING).
+
+Why falling edge?
+The ADXL345's DATA_READY interrupt is active-high by default, so we can initially use a falling edge to detect the end of the pulse. We will verify the interrupt behavior when testing the hardware.
+
+
+**Request the IRQ in your driver**
+
+Add this to your `probe()` function after obtaining `client->irq`:
+
+```
+if (client->irq <= 0) {
+    dev_err(&client->dev, "Invalid IRQ\n");
+    return -EINVAL;
+}
+
+ret = devm_request_threaded_irq(&client->dev,
+                                client->irq,
+                                NULL,
+                                adxl345_irq_handler,
+                                IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+                                "adxl345",
+                                indio_dev);
+
+if (ret) {
+    dev_err(&client->dev, "Failed to request IRQ: %d\n", ret);
+    return ret;
+}
+```
+
+For now, create a simple threaded handler:
+
+```
+static irqreturn_t adxl345_irq_handler(int irq, void *private)
+{
+    struct iio_dev *indio_dev = private;
+
+    dev_info(&indio_dev->dev, "ADXL345 interrupt received\n");
+
+    return IRQ_HANDLED;
+}
+```
+
+After this, build the yocto image `embedded-linux-image` and boot:
+
+Check: `cat /proc/interrupts`, there should be a new interrupt entry related to pin 22. e.g. `186:  0  0  0  0  pinctrl-bcm2835  22 Edge  adxl345`
+
+Here 186 is the client IRQ value.
+
+Once you see the interrupt entry, it completes the interrupt chain:
+
+ADXL345 A_INT1 → GPIO22 → Linux IRQ 186 → our interrupt handler.
+
+Next, we'll configure the ADXL345 to generate an interrupt whenever new acceleration data is available (DATA_READY).
+
+**Configure DATA_READY in your driver**
+
+For DATA_READY:
+- Bit 7 (0x80) in INT_ENABLE enables the interrupt.
+- Bit 7 (0x80) in INT_MAP selects INT2 when set. Clearing it routes DATA_READY to INT1.
+- Bit 7 (0x80) in INT_SOURCE indicates DATA_READY.
+
+Add below constants in the driver:
+
+```
+#define ADXL345_REG_INT_ENABLE    0x2E
+#define ADXL345_REG_INT_MAP       0x2F
+#define ADXL345_REG_INT_SOURCE    0x30
+
+#define ADXL345_INT_DATA_READY    BIT(7)
+```
+
+Add the following configuration to your probe() function, after the device ID check and measurement-mode configuration:
+
+```
+/* Route DATA_READY to INT1 */
+ret = i2c_smbus_write_byte_data(client,
+                                ADXL345_REG_INT_MAP,
+                                0x00);
+if (ret < 0)
+    return ret;
+
+/* Enable DATA_READY interrupt */
+ret = i2c_smbus_write_byte_data(client,
+                                ADXL345_REG_INT_ENABLE,
+                                ADXL345_INT_DATA_READY);
+if (ret < 0)
+    return ret;
+	
+```
+
+With this, you should be abel to see the interrupt handler getting executed, but only once. 
+
+When the data is ready, ADXL345 generates interrupt. But it will not generate next interrupt until the data is read. In the interrupt handler, we have to read X,Y,Z values to clear the interrupt and then next interrupt will be triggered when data is ready again.
+
+```
+static irqreturn_t adxl345_irq_handler(int irq, void *private)
+{
+    struct iio_dev *indio_dev = private;
+    struct adxl345_data *data = iio_priv(indio_dev);
+
+    u8 buf[6];
+    int ret;
+
+    /* Read INT_SOURCE for diagnostics */
+    ret = i2c_smbus_read_byte_data(data->client,
+                                   ADXL345_REG_INT_SOURCE);
+
+    if (ret < 0)
+        return IRQ_HANDLED;
+
+    dev_info(&indio_dev->dev,
+             "INT_SOURCE = 0x%02x\n", ret);
+
+    /* Read all acceleration registers to clear DATA_READY */
+    ret = i2c_smbus_read_i2c_block_data(data->client,
+                                        ADXL345_REG_DATAX0,
+                                        6,
+                                        buf);
+
+    if (ret < 0) {
+        dev_err(&indio_dev->dev,
+                "Failed to read acceleration data: %d\n", ret);
+    }
+
+    return IRQ_HANDLED;
+}
+```
+
+**Integrate with the IIO trigger**
+
+Currently, our interrupt handler reads the sensor data itself. We want to move towards the standard IIO architecture.
+
+The intended flow will be:
+1. Hardware interrupt arrives on GPIO22.
+2. Linux invokes our IRQ handler.
+3. The IRQ handler notifies the IIO trigger using iio_trigger_poll().
+4. The IIO triggered-buffer handler runs in thread context.
+5. It reads X, Y and Z over I2C.
+6. It pushes the sample into the IIO buffer with a timestamp.
+7. Userspace reads samples from /dev/iio:device0.
+
+
+An important design improvement: The diagnostic handler currently reads the acceleration registers to clear DATA_READY. In the final design, that read should happen in the IIO triggered-buffer handler, not in the diagnostic IRQ handler.
+
+
+The main APIs are:
+
+`devm_iio_trigger_alloc()` ->	Allocate our hardware-backed IIO trigger
+
+`devm_iio_trigger_register()` ->	Register it with the IIO subsystem
+
+`iio_trigger_poll()` ->	Notify IIO that a hardware event occurred
+
+`devm_iio_triggered_buffer_setup()`	-> Connect the trigger to the buffered acquisition handler
+
+
+We'll also implement a trigger callback called `set_trigger_state()`.
+
+- When userspace enables the IIO buffer, it enables the ADXL345 DATA_READY interrupt.
+- When userspace disables the buffer, it disables that interrupt.
+
+**Extend struct adxl345_data**
+
+Modify your structure:
+
+```
+struct adxl345_data
+{
+    struct i2c_client *client;
+    struct iio_trigger *trig;
+};
+
+```
+
+**Simplify the hardware IRQ handler**
+
+```
+static irqreturn_t adxl345_irq_handler(int irq, void *private)
+{
+    struct iio_dev *indio_dev = private;
+    struct adxl345_data *data = iio_priv(indio_dev);
+
+    iio_trigger_poll(data->trig);
+
+    return IRQ_HANDLED;
+}
+```
+
+What happens here?
+- The ADXL345 generates DATA_READY.
+- GPIO22 generates a rising-edge interrupt.
+- Linux invokes adxl345_irq_handler().
+- iio_trigger_poll() informs the IIO subsystem that a new sample is available.
+- IIO schedules the triggered-buffer handler to perform the I2C transaction.
+
+Notice that there is no I2C communication in this hardware IRQ handler.
+
+**Add trigger callback**
+
+```
+static int adxl345_set_trigger_state(struct iio_trigger *trig,
+                                     bool state)
+{
+    /* Enable or disable ADXL345 DATA_READY interrupt */
+	 struct iio_dev *indio_dev = iio_trigger_get_drvdata(trig);
+    struct adxl345_data *data = iio_priv(indio_dev);
+    int ret;
+
+    if (state) {
+        /* Enable DATA_READY interrupt */
+        ret = i2c_smbus_write_byte_data(data->client,
+                                        ADXL345_REG_INT_ENABLE,
+                                        ADXL345_INT_DATA_READY);
+    } else {
+        /* Disable DATA_READY interrupt */
+        ret = i2c_smbus_write_byte_data(data->client,
+                                        ADXL345_REG_INT_ENABLE,
+                                        0x00);
+    }
+
+    if (ret < 0)
+        return ret;
+
+    return 0;
+}
+```
+
+This callback will control the INT_ENABLE register:
+
+|IIO buffer state  |	ADXL345 INT_ENABLE		 |
+|------------------|-----------------------------|
+|Buffer enabled	   |   DATA_READY enabled (0x80) |
+|Buffer disabled   |   DATA_READY disabled (0x00)|
+
+
+**Define trigger operations**
+
+```
+static const struct iio_trigger_ops adxl345_trigger_ops = {
+    .set_trigger_state = adxl345_set_trigger_state,
+};
+```
+
+**Allocate and register the trigger**
+
+Add this code in your probe() function after initializing indio_dev->info, channels, and num_channels, but before registering the IIO device.
+
+```
+data->trig = devm_iio_trigger_alloc(&client->dev,
+                                    "%s-dev%d",
+                                    indio_dev->name,
+                                    iio_device_id(indio_dev));
+
+if (!data->trig)
+    return -ENOMEM;
+
+data->trig->ops = &adxl345_trigger_ops;
+
+iio_trigger_set_drvdata(data->trig, indio_dev);
+
+ret = devm_iio_trigger_register(&client->dev, data->trig);
+if (ret) {
+    dev_err(&client->dev, "Failed to register IIO trigger: %d\n", ret);
+    return ret;
+}
+```
+
+Currently DATA_READY is enbaled in `probe()` function immediately. We will remove this and disable it.
+
+The IIO subsystem will enable it later through `adxl345_set_trigger_state()`.
+
+Add this:
+
+```
+ret = i2c_smbus_write_byte_data(client,
+                                ADXL345_REG_INT_ENABLE,
+                                0x00);
+if (ret < 0)
+    return ret;
+	
+```
+
+Also, register the hardware IRQ after allocating/registering the trigger. Otherwise, an interrupt could arrive before `data->trig` is initialized.
+
+**Implement the triggered-buffer handler**
+
+This handler will:
+1. Read the six acceleration bytes over I2C.
+2. Convert them into three signed 16-bit values.
+3. Add a timestamp.
+4. Push the complete sample into the IIO buffer.
+
+Add the necessary header.
+
+```
+#include <linux/iio/buffer.h>
+#include <linux/iio/triggered_buffer.h>
+#include <linux/iio/trigger_consumer.h>
+#include <linux/unaligned.h>
+```
+
+Then implement triggered buffer handler:
+
+```
+static irqreturn_t adxl345_trigger_handler(int irq, void *private)
+{
+    struct iio_poll_func *pf = private;
+    struct iio_dev *indio_dev = pf->indio_dev;
+    struct adxl345_data *data = iio_priv(indio_dev);
+
+	u8 scan[16] __aligned(8) = {0};
+    u8 buf[6];
+    int ret;
+
+    ret = i2c_smbus_read_i2c_block_data(data->client,
+                                        ADXL345_REG_DATAX0,
+                                        6,
+                                        buf);
+    if (ret != 6) {
+        dev_err(&data->client->dev,
+                "Failed to read acceleration data: %d\n", ret);
+        goto done;
+    }
+
+	put_unaligned_le16((s16)get_unaligned_le16(&buf[0]), &scan[0]);
+	put_unaligned_le16((s16)get_unaligned_le16(&buf[2]), &scan[2]);
+	put_unaligned_le16((s16)get_unaligned_le16(&buf[4]), &scan[4]);
+	
+	iio_push_to_buffers_with_timestamp(indio_dev,
+	                                   scan,
+	                                   pf->timestamp);
+									   
+done:
+    iio_trigger_notify_done(indio_dev->trig);
+    return IRQ_HANDLED;
+}
+```
+
+In your `probe()`, before `devm_iio_device_register()`, add:
+
+```
+indio_dev->modes = INDIO_DIRECT_MODE | INDIO_BUFFER_SOFTWARE;
+
+ret = devm_iio_triggered_buffer_setup(&client->dev,
+                                      indio_dev,
+                                      NULL,
+                                      adxl345_trigger_handler,
+                                      NULL);
+if (ret) {
+    dev_err(&client->dev,
+            "Failed to setup triggered buffer: %d\n", ret);
+    return ret;
+}
+```
+
+Keep your existing X/Y/Z channels and soft timestamp channel:
+
+```
+static const struct iio_chan_spec adxl345_channels[] = {
+    ADXL345_CHANNEL(X, 0),
+    ADXL345_CHANNEL(Y, 1),
+    ADXL345_CHANNEL(Z, 2),
+    IIO_CHAN_SOFT_TIMESTAMP(3),
+};
+```
+
+**Verify**
+
+- Check: `/sys/bus/iio/devices/`
+
+	There should be two folders:
+	
+	```
+	iio:device0
+	trigger0
+	```
+
+- Check trigger name: `cat /sys/bus/iio/devices/trigger0/name`
+
+	Ìt should be: `adxl345-dev0`
+
+
+**Configure trigger**
+
+- Select trigger for `iio:device0`: `echo adxl345-dev0 > /sys/bus/iio/devices/iio:device0/trigger/current_trigger`
+- verify: `cat /sys/bus/iio/devices/iio:device0/trigger/current_trigger`
+- Configure the IIO scan channels: `ls /sys/bus/iio/devices/iio:device0/scan_elements/`
+  	there should be
+  	```
+		in_accel_x_en
+		in_accel_y_en
+		in_accel_z_en
+		in_timestamp_en
+	```
+
+- Enable all three acceleration axes and the timestamp:
+  ```
+	cd /sys/bus/iio/devices/iio:device0/scan_elements
+	
+	echo 1 > in_accel_x_en
+	echo 1 > in_accel_y_en
+	echo 1 > in_accel_z_en
+	echo 1 > in_timestamp_en
+  ```
+- Set buffer length: `echo 128 > /sys/bus/iio/devices/iio:device0/buffer/length`
+- Enable the buffer: `echo 1 > /sys/bus/iio/devices/iio:device0/buffer/enable`
+- Check `dmesg`
+
+**Create the userspace application**
+
+create `adxl345_reader.c`
+
+```
+
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <string.h>
+#include <inttypes.h>
+
+#define IIO_DEVICE "/dev/iio:device0"
+
+/*
+ * Expected scan layout:
+ *
+ * X         : 16 bits
+ * Y         : 16 bits
+ * Z         : 16 bits
+ * Padding   : 16 bits
+ * Timestamp : 64 bits
+ *
+ * Total     : 16 bytes
+ */
+struct adxl345_scan {
+    int16_t x;
+    int16_t y;
+    int16_t z;
+    uint16_t padding;
+    int64_t timestamp;
+};
+
+int main(void)
+{
+    int fd;
+    struct adxl345_scan scan;
+    ssize_t bytes_read;
+
+    fd = open(IIO_DEVICE, O_RDONLY);
+
+    if (fd < 0) {
+        perror("Failed to open IIO device");
+        return EXIT_FAILURE;
+    }
+
+    printf("Reading ADXL345 samples...\n");
+
+    while (1) {
+        bytes_read = read(fd, &scan, sizeof(scan));
+
+        if (bytes_read < 0) {
+            if (errno == EINTR)
+                continue;
+
+            perror("IIO read failed");
+            break;
+        }
+
+        if (bytes_read == 0)
+            break;
+
+        if (bytes_read != sizeof(scan)) {
+            fprintf(stderr, "Unexpected scan size: %zd\n",
+                    bytes_read);
+            break;
+        }
+
+        printf("X: %6d  Y: %6d  Z: %6d  Timestamp: %" PRId64 "\n",
+               scan.x,
+               scan.y,
+               scan.z,
+               scan.timestamp);
+    }
+
+    close(fd);
     return EXIT_SUCCESS;
 }
 
